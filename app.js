@@ -628,36 +628,42 @@
   }
   const isOwnerSession = (s) => !!(s && s.user && s.user.id === window.CONFIG.OWNER_UID);
 
+  // Mails the owner a sign-in link as soon as it opens; the button resends after a failure.
+  // Each new link voids the last, so a reopen or reload within a minute of a send reuses it.
+  const LINK_SENT_KEY = 'hb-login-link-sent';
+  const RESEND_AFTER_MS = 60000;
   function openLoginSheet() {
     const err = el('div', { class: 'msg err', id: 'admErr', role: 'alert', hidden: true });
-    const info = el('div', { class: 'msg', id: 'admInfo', role: 'status', hidden: true });
-    const email = el('input', { id: 'admEmail', name: 'email', type: 'email', autocomplete: 'email', inputmode: 'email',
-      autocapitalize: 'off', spellcheck: 'false', dir: 'ltr', required: true, 'data-autofocus': true });
-    const go = el('button', { class: 'btn', id: 'admGo', type: 'submit' }, 'שליחת קישור כניסה');
-    const form = el('form', { id: 'admForm', method: 'post', action: '#', novalidate: true },
+    const info = el('div', { class: 'msg', id: 'admInfo', role: 'status' });
+    const again = el('button', { class: 'btn', id: 'admGo', type: 'button', hidden: true }, 'לשלוח שוב');
+    const content = el('div', {},
       el('div', { class: 'sheet-head' },
-        el('div', {}, el('h2', { id: 'admTitle' }, 'כניסת מנהל'), el('div', { class: 'muted' }, 'קישור כניסה יישלח למייל')),
+        el('div', {}, el('h2', { id: 'admTitle' }, 'כניסת מנהל')),
         el('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'סגירה', 'data-sheet-close': true }, ic('close', 14, 2.6))),
-      el('label', { for: 'admEmail' }, 'אימייל'), email, err, info, go);
-    const sh = window.sheet.open({ id: 'adminSheet', labelledBy: 'admTitle', content: form });
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+      info, err, again);
+    const sh = window.sheet.open({ id: 'adminSheet', labelledBy: 'admTitle', content });
+    const sentNote = 'נשלח קישור כניסה למייל שלך. לפתוח אותו פעם אחת, בדפדפן שבו רוצים לנהל.';
+    async function send() {
       err.hidden = true;
-      info.hidden = true;
-      if (!email.value.trim()) { err.textContent = 'נא למלא אימייל'; err.hidden = false; return; }
-      go.disabled = true;
+      again.hidden = true;
+      info.textContent = 'שולח קישור כניסה...';
+      info.hidden = false;
       try {
-        ensureSupabase();
-        const { error } = await window.store.sendLoginLink(email.value.trim(), location.origin + location.pathname);
-        if (error) throw error;
-        info.textContent = 'נשלח קישור כניסה למייל. לפתוח אותו פעם אחת, בדפדפן שבו רוצים לנהל.';
-        info.hidden = false;
+        await window.store.sendLoginLink();
+        sessionStorage.setItem(LINK_SENT_KEY, String(Date.now()));
+        info.textContent = sentNote;
       } catch (ex) {
-        err.textContent = 'לא הצלחתי לשלוח, נסו שוב בעוד כמה דקות';
+        info.hidden = true;
+        err.textContent = ex.status === 429
+          ? 'נשלחו יותר מדי קישורים. אפשר להשתמש בקישור האחרון שבמייל, או לנסות שוב בעוד כמה דקות'
+          : 'לא הצלחתי לשלוח, נסו שוב בעוד כמה דקות';
         err.hidden = false;
-        go.disabled = false;
+        again.hidden = false;
       }
-    });
+    }
+    again.addEventListener('click', send);
+    if (Date.now() - Number(sessionStorage.getItem(LINK_SENT_KEY) || 0) < RESEND_AFTER_MS) info.textContent = sentNote;
+    else send();
     return sh;
   }
 

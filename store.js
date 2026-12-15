@@ -66,8 +66,15 @@ async function getSession() {
   const { data } = await _sb.auth.getSession();
   return data.session;
 }
-async function sendLoginLink(email, redirectTo) {
-  return _sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: redirectTo } });
+// The `owner-login` function looks up the owner's address itself; the page never holds it.
+// Throws with .status on failure (429: the mail rate limit).
+async function sendLoginLink() {
+  const res = await fetch(`${window.CONFIG.SUPABASE_URL}/functions/v1/owner-login`, { method: 'POST', signal: AbortSignal.timeout(15000) });
+  if (!res.ok) {
+    const err = new Error('login link failed');
+    err.status = res.status;
+    throw err;
+  }
 }
 async function signOut() { return _sb.auth.signOut(); }
 
