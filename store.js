@@ -66,18 +66,10 @@ async function getSession() {
   const { data } = await _sb.auth.getSession();
   return data.session;
 }
-// Supabase mails a one-time recovery link that returns to redirectTo with #...type=recovery.
-async function sendPasswordReset(email, redirectTo) {
-  return _sb.auth.resetPasswordForEmail(email, { redirectTo });
-}
-
-async function signInWithPassword(email, password) {
-  return _sb.auth.signInWithPassword({ email, password });
+async function sendLoginLink(email, redirectTo) {
+  return _sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: redirectTo } });
 }
 async function signOut() { return _sb.auth.signOut(); }
-async function updatePassword(password) {
-  return _sb.auth.updateUser({ password });
-}
 
 async function listDocuments() {
   const { data, error } = await _sb.from('documents').select('*');
@@ -290,8 +282,8 @@ async function publishCycle(periodId, readingDate) {
   return plan;
 }
 
-window.store = { initSupabase, loadState, loadStateViaReport, getSession, signInWithPassword, sendPasswordReset, signOut,
-  updatePassword, listDocuments, uploadDocument, signedUrl, deleteDocument,
+window.store = { initSupabase, loadState, loadStateViaReport, getSession, sendLoginLink, signOut,
+  listDocuments, uploadDocument, signedUrl, deleteDocument,
   KID_ORDER,
   readFamilyLink, getFamilyLink, replaceFamilyLink,
   saveOwnerReading, publishCycle };

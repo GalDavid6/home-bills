@@ -4,6 +4,7 @@
 //   #r=<token>  an older report link: the same view, read only
 //   #m=<token>  an older single-kid meter link: family-page.js renders it into #familyView
 //   #owner      the owner (Supabase session): cycle tools plus the same tabs with upload/delete
+//   #...type=magiclink  the owner's emailed sign-in link: stores the session, then #owner
 //   no token    one neutral card, no data loaded
 // Tokens come only from the hash, stay in memory and are sent only as x-access-token
 // (store.js / family-page.js). Server and user strings never go into innerHTML unescaped.
@@ -15,7 +16,7 @@
     if (/^#m=/.test(hash)) return 'meter';
     if (/^#r=/.test(hash)) return 'report';
     if (hash === '#owner') return 'owner';
-    if (/type=recovery/.test(hash)) return 'recovery';
+    if (/type=magiclink/.test(hash)) return 'signin';
     // A used or expired email link comes back as #error=...&error_code=otp_expired.
     if (/error_code=/.test(hash)) return 'linkError';
     return 'plain';
@@ -23,10 +24,10 @@
   const ROUTE = routeOf(location.hash);
   document.documentElement.dataset.route = ROUTE;
   // Moving between routes (family -> #owner after sign-in, owner -> family) reloads cleanly.
-  // The recovery route is exempt: supabase-js clears the token hash once it has read it, and
-  // reloading then would drop Gal on the plain card before he can set the password.
+  // The signin route is exempt: supabase-js clears the token hash once it has read it, and
+  // reloading then would drop Gal on the plain card before the session is stored.
   window.addEventListener('hashchange', () => {
-    if (ROUTE !== 'recovery' && routeOf(location.hash) !== ROUTE) location.reload();
+    if (ROUTE !== 'signin' && routeOf(location.hash) !== ROUTE) location.reload();
   });
 
   // Dev-only (e2e): on localhost a test may swap in a fake store before boot.
@@ -627,61 +628,34 @@
   }
   const isOwnerSession = (s) => !!(s && s.user && s.user.id === window.CONFIG.OWNER_UID);
 
-  function openLoginSheet(onDone) {
+  function openLoginSheet() {
     const err = el('div', { class: 'msg err', id: 'admErr', role: 'alert', hidden: true });
-    const email = el('input', { id: 'admEmail', name: 'email', type: 'email', autocomplete: 'username', inputmode: 'email',
+    const info = el('div', { class: 'msg', id: 'admInfo', role: 'status', hidden: true });
+    const email = el('input', { id: 'admEmail', name: 'email', type: 'email', autocomplete: 'email', inputmode: 'email',
       autocapitalize: 'off', spellcheck: 'false', dir: 'ltr', required: true, 'data-autofocus': true });
-    const pw = el('input', { id: 'admPw', name: 'password', type: 'password', autocomplete: 'current-password', dir: 'ltr', required: true });
-    const go = el('button', { class: 'btn', id: 'admGo', type: 'submit' }, 'כניסה');
+    const go = el('button', { class: 'btn', id: 'admGo', type: 'submit' }, 'שליחת קישור כניסה');
     const form = el('form', { id: 'admForm', method: 'post', action: '#', novalidate: true },
       el('div', { class: 'sheet-head' },
-        el('div', {}, el('h2', { id: 'admTitle' }, 'כניסת מנהל'), el('div', { class: 'muted' }, 'לניהול המחזור בלבד')),
+        el('div', {}, el('h2', { id: 'admTitle' }, 'כניסת מנהל'), el('div', { class: 'muted' }, 'קישור כניסה יישלח למייל')),
         el('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'סגירה', 'data-sheet-close': true }, ic('close', 14, 2.6))),
-      el('label', { for: 'admEmail' }, 'אימייל'), email,
-      el('label', { for: 'admPw' }, 'סיסמה'), pw, err, go);
-    const info = el('div', { class: 'msg', id: 'admInfo', role: 'status', hidden: true });
-    const forgot = el('button', { class: 'link-btn', id: 'admForgot', type: 'button' }, 'שכחתי סיסמה');
-    forgot.addEventListener('click', async () => {
-      err.hidden = true;
-      info.hidden = true;
-      if (!email.value.trim()) { err.textContent = 'נא למלא אימייל ואז ללחוץ שוב'; err.hidden = false; return; }
-      forgot.disabled = true;
-      try {
-        ensureSupabase();
-        const { error } = await window.store.sendPasswordReset(email.value.trim(), location.origin + location.pathname);
-        if (error) throw error;
-        info.textContent = 'נשלח קישור לאיפוס הסיסמה לאימייל. לפתוח אותו פעם אחת בלבד.';
-        info.hidden = false;
-      } catch (ex) {
-        err.textContent = 'לא הצלחתי לשלוח, נסו שוב בעוד כמה דקות';
-        err.hidden = false;
-      } finally {
-        forgot.disabled = false;
-      }
-    });
-    form.append(forgot, info);
+      el('label', { for: 'admEmail' }, 'אימייל'), email, err, info, go);
     const sh = window.sheet.open({ id: 'adminSheet', labelledBy: 'admTitle', content: form });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       err.hidden = true;
-      if (!email.value.trim() || !pw.value) { err.textContent = 'נא למלא אימייל וסיסמה'; err.hidden = false; return; }
+      info.hidden = true;
+      if (!email.value.trim()) { err.textContent = 'נא למלא אימייל'; err.hidden = false; return; }
       go.disabled = true;
-      go.textContent = 'נכנס...';
       try {
         ensureSupabase();
-        const { data, error } = await window.store.signInWithPassword(email.value.trim(), pw.value);
-        if (error) throw Object.assign(new Error('bad'), { auth: true });
-        if (!isOwnerSession(data)) {
-          await window.store.signOut();
-          throw Object.assign(new Error('not owner'), { notOwner: true });
-        }
-        sh.close();
-        onDone();
+        const { error } = await window.store.sendLoginLink(email.value.trim(), location.origin + location.pathname);
+        if (error) throw error;
+        info.textContent = 'נשלח קישור כניסה למייל. לפתוח אותו פעם אחת, בדפדפן שבו רוצים לנהל.';
+        info.hidden = false;
       } catch (ex) {
-        err.textContent = ex.notOwner ? 'החשבון הזה אינו חשבון מנהל' : ex.auth ? 'האימייל או הסיסמה שגויים' : 'אין חיבור, נסו שוב';
+        err.textContent = 'לא הצלחתי לשלוח, נסו שוב בעוד כמה דקות';
         err.hidden = false;
         go.disabled = false;
-        go.textContent = 'כניסה';
       }
     });
     return sh;
@@ -693,7 +667,7 @@
     try { s = await window.store.getSession(); } catch (e) { s = null; }
     if (isOwnerSession(s)) { location.hash = '#owner'; return; }
     if (s) { try { await window.store.signOut(); } catch (e) { /* stale non-owner session */ } }
-    openLoginSheet(() => { location.hash = '#owner'; });
+    openLoginSheet();
   }
 
   // ---------- routes ----------
@@ -776,10 +750,9 @@
     try { session = await window.store.getSession(); } catch (e) { session = null; }
     if (!isOwnerSession(session)) {
       if (session) { try { await window.store.signOut(); } catch (e) { /* ignore */ } }
-      const login = () => openLoginSheet(() => location.reload());
       showMessage('כניסת מנהל', 'הכניסה רק לניהול המחזור. המשפחה משתמשת בקישור המשפחתי.', 'lock');
-      $('messageCard').append(el('button', { class: 'btn', id: 'ownLoginOpen', type: 'button', onclick: login }, 'כניסה'));
-      login();
+      $('messageCard').append(el('button', { class: 'btn', id: 'ownLoginOpen', type: 'button', onclick: () => openLoginSheet() }, 'כניסה'));
+      openLoginSheet();
       return;
     }
     IS_OWNER = true;
@@ -802,23 +775,23 @@
     wireTabs();
   }
 
-  function bootRecovery() {
+  // supabase-js reads the session out of the link's hash; once stored, go to #owner.
+  async function bootSignin() {
     setHeader('', 'חשבונות בית', []);
+    showMessage('נכנס...', null, 'lock');
     ensureSupabase();
-    const err = el('div', { class: 'msg err', role: 'alert', hidden: true });
-    const input = el('input', { id: 'rcInput', type: 'password', autocomplete: 'new-password', dir: 'ltr' });
-    const go = el('button', { class: 'btn', id: 'rcGo', type: 'submit' }, 'שמירת הסיסמה');
-    const form = el('form', { action: '#' }, el('label', { for: 'rcInput' }, 'סיסמה חדשה'), input, err, go);
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      if (!input.value || input.value.length < 6) { err.textContent = 'סיסמה חייבת לפחות 6 תווים'; err.hidden = false; return; }
-      const { error } = await window.store.updatePassword(input.value);
-      if (error) { err.textContent = 'שגיאה: ' + error.message; err.hidden = false; return; }
-      await window.store.signOut();
-      location.href = location.origin + location.pathname;
-    });
-    showMessage('הגדרת סיסמה חדשה', 'לחשבון המנהל', 'lock');
-    $('messageCard').append(form);
+    let s = null;
+    try { s = await window.store.getSession(); } catch (e) { s = null; }
+    if (isOwnerSession(s)) {
+      location.replace(location.pathname + location.search + '#owner');
+      location.reload();
+      return;
+    }
+    if (s) { try { await window.store.signOut(); } catch (e) { /* ignore */ } }
+    showMessage(s ? 'החשבון הזה אינו חשבון מנהל' : 'הכניסה נכשלה', 'אפשר לבקש קישור חדש', 'lock');
+    $('messageCard').id = 'signinError';
+    $('signinError').append(el('button', { class: 'btn', id: 'signinRetry', type: 'button',
+      onclick: () => openLoginSheet() }, 'שליחת קישור חדש'));
   }
 
   if (ROUTE === 'plain') {
@@ -829,13 +802,13 @@
     bootReport();
   } else if (ROUTE === 'owner') {
     bootOwner();
-  } else if (ROUTE === 'recovery') {
-    bootRecovery();
+  } else if (ROUTE === 'signin') {
+    bootSignin();
   } else if (ROUTE === 'linkError') {
     showMessage('הקישור כבר לא בתוקף', 'קישור מאימייל עובד פעם אחת בלבד', 'lock');
     $('messageCard').id = 'linkErrorCard';
     $('linkErrorCard').append(el('button', { class: 'btn', id: 'linkErrorLogin', type: 'button',
-      onclick: () => openLoginSheet(() => { location.hash = '#owner'; }) }, 'כניסת מנהל או קישור חדש'));
+      onclick: () => openLoginSheet() }, 'שליחת קישור חדש'));
   } else if (ROUTE === 'meter') {
     setHeader('', 'חשבונות בית', []);
     $('app').classList.add('no-tabs');
